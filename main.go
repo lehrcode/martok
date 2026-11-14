@@ -99,8 +99,8 @@ func main() {
 	kingpin.Flag("toc-min-depth", "minimum headline depth included in table-of-contents").IntVar(&minDepthOfTOC)
 	kingpin.Flag("toc-max-depth", "maximum headline depth included in table-of-contents").IntVar(&maxDepthOfTOC)
 	kingpin.Flag("pdf-outline", "generate PDF with outline").BoolVar(&pdfOutline)
-	kingpin.Flag("mermaid-module-url", "URL of the MermaidJS module (default: "+diagram.DefaultMermaidModuleURL+")").StringVar(&mermaidModuleURL)
-	kingpin.Flag("plantuml-url-prefix", "URL prefix of the PlantUML server (default: "+plantuml.DefaultURLPrefix+")").StringVar(&plantUMLURLPrefix)
+	kingpin.Flag("mermaid-module-url", "URL of the MermaidJS module (default: "+diagram.DefaultMermaidModuleURL+")").Envar("MARTOK_MERMAID_MODULE_URL").StringVar(&mermaidModuleURL)
+	kingpin.Flag("plantuml-url-prefix", "URL prefix of the PlantUML server (default: "+plantuml.DefaultURLPrefix+")").Envar("MARTOK_PLANTUML_URL_PREFIX").StringVar(&plantUMLURLPrefix)
 	kingpin.Arg("input", "Markdown filenames or a single HTML filename to convert to PDF").Required().ExistingFilesVar(&inputFiles)
 	kingpin.Parse()
 

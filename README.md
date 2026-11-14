@@ -101,12 +101,14 @@ Bob -> Alice : hello
 ```
 ````
 
-| Flag                    | Description                       | Default                                                                |
-|-------------------------|-----------------------------------|------------------------------------------------------------------------|
-| `--mermaid-module-url`  | URL of the MermaidJS module       | `https://cdn.jsdelivr.net/npm/mermaid@latest/dist/mermaid.esm.min.mjs` |
-| `--plantuml-url-prefix` | URL prefix of the PlantUML server | `https://www.plantuml.com/plantuml/svg/`                               |
+| Flag                    | Environment variable         | Description                       | Default                                                                |
+|-------------------------|------------------------------|-----------------------------------|------------------------------------------------------------------------|
+| `--mermaid-module-url`  | `MARTOK_MERMAID_MODULE_URL`  | URL of the MermaidJS module       | `https://cdn.jsdelivr.net/npm/mermaid@latest/dist/mermaid.esm.min.mjs` |
+| `--plantuml-url-prefix` | `MARTOK_PLANTUML_URL_PREFIX` | URL prefix of the PlantUML server | `https://www.plantuml.com/plantuml/svg/`                               |
 
-Both flags use the default if they are set to `""`.
+The environment variable is only used if the flag is not given, so the flag
+takes precedence. An empty environment variable is ignored. Both flags use the
+default if they are set to `""`, even if the environment variable is set.
 
 A [MermaidJS](https://mermaid.js.org/) diagram is rendered by the MermaidJS
 module, which the document imports from `--mermaid-module-url`.
@@ -120,6 +122,12 @@ diagrams must not be sent to the public one, or to another output format:
 
 ```bash
 martok --plantuml-url-prefix http://localhost:8080/png/ input.md
+```
+
+or, for all calls in the current shell:
+
+```bash
+export MARTOK_PLANTUML_URL_PREFIX=http://localhost:8080/png/
 ```
 
 ### Heading ids
