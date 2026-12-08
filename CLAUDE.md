@@ -86,6 +86,13 @@ The development machine is Windows.
   line arguments are therefore applied with a second `parseArgs(args, false)`,
   which registers no defaults or environment variables, so only given flags
   are set.
+- `maker.make` builds a target after its dependencies: the sources (inputs and
+  `-m` template) that are themselves targets. Without `force` (all targets,
+  dependencies) a target is skipped if its output is not older than its
+  sources; `-o` forces it. Making a dependency overwrites the flag globals, so
+  the target is applied again afterwards. `done`/`active` prevent double
+  builds and detect cycles.
+- `--clean` only removes the outputs of all targets and needs a Martokfile.
 
 ## chromedp
 

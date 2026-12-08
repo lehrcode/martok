@@ -1,8 +1,11 @@
 package main
 
 import (
+	"cmp"
+	"errors"
 	"html/template"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -385,5 +388,195 @@ func TestServedPath(t *testing.T) {
 				t.Errorf("servedPath() = %q, want %q", got, tt.want)
 			}
 		})
+	}
+}
+
+func TestRunMake(t *testing.T) {
+	t.Cleanup(resetFlags)
+	const defaultMartokfile = "fresh.html: doc.md\n" +
+		"stale.html: doc.md\n" +
+		"missing.html: doc.md\n" +
+		"templated.html: -m page.gohtml doc.md\n" +
+		"sub/nested.html: ../doc.md\n"
+	const old = "old output"
+
+	tests := []struct {
+		name        string
+		martokfile  string
+		cwd         string
+		args        []string
+		wantErr     string
+		wantOld     []string
+		wantNew     []string
+		wantMissing []string
+	}{
+		{
+			name:    "all targets build only outdated ones",
+			wantOld: []string{"fresh.html", "sub/nested.html"},
+			wantNew: []string{"stale.html", "missing.html", "templated.html"},
+		},
+		{
+			name:    "a target given with -o is always built",
+			args:    []string{"-o", "fresh.html"},
+			wantOld: []string{"stale.html"},
+			wantNew: []string{"fresh.html"},
+		},
+		{
+			name:        "clean removes all targets",
+			cwd:         "sub",
+			args:        []string{"--clean"},
+			wantOld:     []string{"other.html"},
+			wantMissing: []string{"fresh.html", "stale.html", "missing.html", "templated.html", "sub/nested.html"},
+		},
+		{
+			name:    "clean with further arguments",
+			args:    []string{"--clean", "-o", "fresh.html"},
+			wantErr: "--clean takes no further arguments",
+			wantOld: []string{"fresh.html", "stale.html"},
+		},
+		{
+			name:       "dependency cycle",
+			martokfile: "a.pdf: b.html\nb.html: a.pdf\n",
+			wantErr:    "dependency cycle at a.pdf",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root := t.TempDir()
+			writeTestFile(t, filepath.Join(root, "Martokfile"), cmp.Or(tt.martokfile, defaultMartokfile))
+			// The source doc.md is older than fresh.html and nested.html and
+			// newer than stale.html. The template is newer than templated.html.
+			sourceTime := time.Now().Add(-24 * time.Hour)
+			for filename, modified := range map[string]time.Time{
+				"doc.md":          sourceTime,
+				"page.gohtml":     sourceTime.Add(2 * time.Hour),
+				"fresh.html":      sourceTime.Add(time.Hour),
+				"sub/nested.html": sourceTime.Add(time.Hour),
+				"stale.html":      sourceTime.Add(-time.Hour),
+				"templated.html":  sourceTime.Add(time.Hour),
+				"other.html":      sourceTime.Add(-time.Hour),
+			} {
+				content := old
+				switch filename {
+				case "doc.md":
+					content = "# Heading\n"
+				case "page.gohtml":
+					content = "custom template: {{ .Title }}"
+				}
+				writeTestFile(t, filepath.Join(root, filename), content)
+				if err := os.Chtimes(filepath.Join(root, filename), modified, modified); err != nil {
+					t.Fatal(err)
+				}
+			}
+			t.Chdir(filepath.Join(root, tt.cwd))
+
+			err := run(tt.args)
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("run() error = %v, want %q", err, tt.wantErr)
+				}
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			for _, filename := range tt.wantOld {
+				if output, err := os.ReadFile(filepath.Join(root, filename)); err != nil || string(output) != old {
+					t.Errorf("%s = %q, %v, want the old output", filename, output, err)
+				}
+			}
+			for _, filename := range tt.wantNew {
+				if output, err := os.ReadFile(filepath.Join(root, filename)); err != nil || !strings.Contains(string(output), "Heading") {
+					t.Errorf("%s = %q, %v, want a new output", filename, output, err)
+				}
+			}
+			for _, filename := range tt.wantMissing {
+				if _, err := os.Stat(filepath.Join(root, filename)); !errors.Is(err, os.ErrNotExist) {
+					t.Errorf("%s exists, want it removed (%v)", filename, err)
+				}
+			}
+		})
+	}
+}
+
+func TestRunCleanWithoutMartokfile(t *testing.T) {
+	t.Cleanup(resetFlags)
+	t.Chdir(t.TempDir())
+	if err := run([]string{"--clean"}); err == nil || !strings.Contains(err.Error(), "--clean needs a Martokfile") {
+		t.Errorf("run() error = %v, want that --clean needs a Martokfile", err)
+	}
+}
+
+// TestRunDependencies prints with a real browser and is skipped without one.
+func TestRunDependencies(t *testing.T) {
+	t.Cleanup(resetFlags)
+	root := t.TempDir()
+	writeTestFile(t, filepath.Join(root, "Martokfile"), "doc.pdf: doc.html\ndoc.html: doc.md\n")
+	writeTestFile(t, filepath.Join(root, "doc.md"), "# Heading\n")
+	t.Chdir(root)
+	past := time.Now().Add(-time.Hour)
+	setTime := func(filename string, modified time.Time) {
+		t.Helper()
+		if err := os.Chtimes(filename, modified, modified); err != nil {
+			t.Fatal(err)
+		}
+	}
+	modTime := func(filename string) time.Time {
+		t.Helper()
+		info, err := os.Stat(filename)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return info.ModTime()
+	}
+	setTime("doc.md", past)
+
+	steps := []struct {
+		name          string
+		prepare       func()
+		args          []string
+		wantHTMLBuilt bool
+	}{
+		{
+			name:          "missing dependency is built first",
+			args:          []string{"-o", "doc.pdf"},
+			wantHTMLBuilt: true,
+		},
+		{
+			name: "up to date dependency is kept",
+			prepare: func() {
+				writeTestFile(t, "doc.html", "<p>kept</p>")
+				setTime("doc.html", past.Add(time.Minute))
+			},
+			args: []string{"-o", "doc.pdf"},
+		},
+		{
+			name:          "outdated dependency is built",
+			prepare:       func() { setTime("doc.md", time.Now()) },
+			wantHTMLBuilt: true,
+		},
+	}
+	for _, step := range steps {
+		if step.prepare != nil {
+			step.prepare()
+		}
+		if _, err := os.Stat("doc.pdf"); err == nil {
+			setTime("doc.pdf", past.Add(-time.Hour))
+		}
+		err := run(step.args)
+		if errors.Is(err, exec.ErrNotFound) {
+			t.Skipf("no browser found: %v", err)
+		}
+		if err != nil {
+			t.Fatalf("%s: %v", step.name, err)
+		}
+		html, err := os.ReadFile("doc.html")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if built := !strings.Contains(string(html), "kept"); built != step.wantHTMLBuilt {
+			t.Errorf("%s: doc.html built = %v, want %v", step.name, built, step.wantHTMLBuilt)
+		}
+		if !modTime("doc.pdf").After(past) {
+			t.Errorf("%s: doc.pdf was not built", step.name)
+		}
 	}
 }

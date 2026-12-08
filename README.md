@@ -30,6 +30,7 @@ recurring calls can be kept in a [Martokfile](#martokfile).
 | `-j`, `--script-module` | URI of a JavaScript module loaded at the end of the document (repeatable) | none                                                  |
 | `-e`, `--variable`      | extra template variable as `name=value` (repeatable)                      | none                                                  |
 | `-m`, `--template`      | filename of a Go HTML template used instead of the embedded template      | embedded template                                     |
+| `--clean`               | remove all output files of the [Martokfile](#martokfile)                  | off                                                   |
 
 The embedded template uses the variables `lang` (language of the document,
 `en` if not set) and `icon` (URI of the favicon).
@@ -191,8 +192,10 @@ The arguments are relative to the directory of the output file: the line
 `subdir/mydoc.pdf` above is built as if `martok -o mydoc.pdf -s
 "../styles/theme.css" -a "${AUTHOR}" myfile.md` was called in `subdir/`.
 
-`martok` without arguments builds all output files of the Martokfile one after
-the other. The web server and the browser for PDF files are started only once.
+`martok` without arguments builds the output files of the Martokfile one after
+the other, but only those that are missing or older than one of their source
+files. The source files are the input files and the template (`-m`). The web
+server and the browser for PDF files are started only once.
 
 ```bash
 martok
@@ -215,9 +218,27 @@ Their filenames are relative to the current directory.
 martok -o subdir/mydoc.pdf --pdf-margin 0.8 -s print.css
 ```
 
+A target given with `-o` is always built, even if it is up to date.
+
+A source file that is the output file of another line is built first, if it is
+missing or outdated. Here `martok -o myfile.pdf` builds `myfile.html` first if
+it is missing or older than `file1.md` or `file2.md`, and then prints it to
+`myfile.pdf`:
+
+```
+myfile.pdf: myfile.html
+myfile.html: file1.md file2.md
+```
+
+Lines that depend on each other in a cycle are an error.
+
 With input files on the command line or with an output file that is not in the
 Martokfile, `martok` works as without a Martokfile, except for the root of the
-web server for [PDF](#pdf) files.
+web server for [PDF](#pdf) files. Input files on the command line are not built
+from the Martokfile.
+
+`martok --clean` removes the output files of all lines of the Martokfile. It
+takes no further arguments and fails without a Martokfile.
 
 ## License
 

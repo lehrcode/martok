@@ -52,6 +52,7 @@ var (
 	outputFilename string
 	outputFormat   string
 	pdfOutline     bool
+	clean          bool
 	document       = Document{Variables: make(map[string]string)}
 
 	// mermaidModuleURL and plantUMLURLPrefix are empty for the defaults of the
@@ -91,7 +92,7 @@ func main() {
 
 // resetFlags sets all variables of the flags to their zero values.
 func resetFlags() {
-	inputFiles, outputFilename, outputFormat, pdfOutline = nil, "", "", false
+	inputFiles, outputFilename, outputFormat, pdfOutline, clean = nil, "", "", false, false
 	document = Document{Variables: make(map[string]string)}
 	mermaidModuleURL, plantUMLURLPrefix = "", ""
 	outputTemplateFilename, outputTemplate = "", nil
@@ -137,6 +138,7 @@ func parseArgs(args []string, defaults bool) error {
 	app.Flag("toc-min-depth", "minimum headline depth included in table-of-contents").IntVar(&minDepthOfTOC)
 	app.Flag("toc-max-depth", "maximum headline depth included in table-of-contents").IntVar(&maxDepthOfTOC)
 	app.Flag("pdf-outline", "generate PDF with outline").BoolVar(&pdfOutline)
+	app.Flag("clean", "remove all output files of the Martokfile").BoolVar(&clean)
 	withEnvar(app.Flag("mermaid-module-url", "URL of the MermaidJS module (default: "+diagram.DefaultMermaidModuleURL+")"), "MARTOK_MERMAID_MODULE_URL").StringVar(&mermaidModuleURL)
 	withEnvar(app.Flag("plantuml-url-prefix", "URL prefix of the PlantUML server (default: "+plantuml.DefaultURLPrefix+")"), "MARTOK_PLANTUML_URL_PREFIX").StringVar(&plantUMLURLPrefix)
 	app.Arg("input", "Markdown filenames or a single HTML filename to convert to PDF (default: the arguments of the target -o in the Martokfile, all targets without arguments)").StringsVar(&inputFiles)
@@ -148,8 +150,8 @@ func parseArgs(args []string, defaults bool) error {
 
 // run builds the output file of the command line arguments. If a Martokfile
 // is found in the current directory or a parent directory, it builds all of
-// its targets without arguments and takes the arguments of the target that
-// matches the output filename if no input files are given.
+// its outdated targets without arguments and the target that matches the
+// output filename if no input files are given. --clean removes all targets.
 func run(args []string) error {
 	cwd, err := os.Getwd()
 	if err != nil {
@@ -174,17 +176,15 @@ func run(args []string) error {
 	// The web server and the browser are shared by all PDF files.
 	var printer pdfPrinter
 	defer printer.Close()
+	m := newMaker(root, cwd, targets, &printer)
 
 	if martokfile != "" && len(args) == 0 {
 		if len(targets) == 0 {
 			return fmt.Errorf("%s has no targets", martokfile)
 		}
 		for _, t := range targets {
-			if err := applyTarget(t, root, cwd); err != nil {
+			if err := m.make(t, false, nil); err != nil {
 				return err
-			}
-			if err := build(&printer, root); err != nil {
-				return fmt.Errorf("%s: %w", t.Output, err)
 			}
 		}
 		return nil
@@ -193,26 +193,45 @@ func run(args []string) error {
 	if err := parseArgs(args, true); err != nil {
 		return err
 	}
+	if clean {
+		switch {
+		case martokfile == "":
+			return errors.New("--clean needs a Martokfile")
+		case len(args) != 1:
+			return errors.New("--clean takes no further arguments")
+		}
+		return removeTargets(root, targets)
+	}
 	if martokfile != "" && len(inputFiles) == 0 && outputFilename != "" {
 		if t, ok := findTarget(targets, root, outputFilename); ok {
-			if err := applyTarget(t, root, cwd); err != nil {
-				return err
-			}
-			output := outputFilename
-			if err := parseArgs(args, false); err != nil {
-				return err
-			}
-			outputFilename = output
+			// A target given with -o is always built.
+			return m.make(t, true, args)
 		}
 	}
 	return build(&printer, root)
+}
+
+// removeTargets removes the output files of all targets of the Martokfile in
+// the directory root. Missing files are skipped.
+func removeTargets(root string, targets []target) error {
+	for _, t := range targets {
+		filename := filepath.Join(root, t.Output)
+		err := os.Remove(filename)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		log.Printf("Removed %s", filename)
+	}
+	return nil
 }
 
 // applyTarget parses the arguments of a Martokfile target in the directory
 // root. The filenames in the arguments are relative to the directory of the
 // output file. They are resolved relative to the current directory cwd.
 func applyTarget(t target, root, cwd string) error {
-	log.Printf("Target: %s", t.Output)
 	if err := parseArgs(t.Args, true); err != nil {
 		return fmt.Errorf("%s: %w", t.Output, err)
 	}

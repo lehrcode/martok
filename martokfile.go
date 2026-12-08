@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -157,4 +159,114 @@ func findTarget(targets []target, martokDir, outputFilename string) (target, boo
 		}
 	}
 	return target{}, false
+}
+
+// maker builds the targets of a Martokfile after the targets they depend on.
+// A target depends on the targets that are its input files or its template.
+type maker struct {
+	root, cwd string
+	targets   []target
+	printer   *pdfPrinter
+	// done has the targets that were built or found up to date in this run.
+	done map[string]bool
+	// active has the targets whose dependencies are being made, to detect
+	// cycles.
+	active map[string]bool
+}
+
+func newMaker(root, cwd string, targets []target, printer *pdfPrinter) *maker {
+	return &maker{
+		root:    root,
+		cwd:     cwd,
+		targets: targets,
+		printer: printer,
+		done:    make(map[string]bool),
+		active:  make(map[string]bool),
+	}
+}
+
+// make builds the target after its dependencies. Without force, a target is
+// only built if its output file is missing or older than one of its source
+// files. The overlay arguments are added to the arguments of the target.
+func (m *maker) make(t target, force bool, overlay []string) error {
+	if m.done[t.Output] {
+		return nil
+	}
+	if m.active[t.Output] {
+		return fmt.Errorf("dependency cycle at %s", t.Output)
+	}
+	m.active[t.Output] = true
+	defer delete(m.active, t.Output)
+
+	if err := m.apply(t, overlay); err != nil {
+		return err
+	}
+	var dependencies []target
+	for _, source := range sources() {
+		if dependency, ok := findTarget(m.targets, m.root, source); ok {
+			dependencies = append(dependencies, dependency)
+		}
+	}
+	if len(dependencies) > 0 {
+		for _, dependency := range dependencies {
+			if err := m.make(dependency, false, nil); err != nil {
+				return err
+			}
+		}
+		// Making the dependencies has overwritten the variables of the flags.
+		if err := m.apply(t, overlay); err != nil {
+			return err
+		}
+	}
+
+	m.done[t.Output] = true
+	if !force && upToDate(outputFilename, sources()) {
+		log.Printf("%s is up to date", outputFilename)
+		return nil
+	}
+	log.Printf("Target: %s", t.Output)
+	if err := build(m.printer, m.root); err != nil {
+		return fmt.Errorf("%s: %w", t.Output, err)
+	}
+	return nil
+}
+
+// apply parses the arguments of the target and the overlay arguments into
+// the variables of the flags.
+func (m *maker) apply(t target, overlay []string) error {
+	if err := applyTarget(t, m.root, m.cwd); err != nil {
+		return err
+	}
+	if overlay != nil {
+		output := outputFilename
+		if err := parseArgs(overlay, false); err != nil {
+			return err
+		}
+		outputFilename = output
+	}
+	return nil
+}
+
+// sources returns the source files of the current flags: the input files
+// and the template.
+func sources() []string {
+	files := slices.Clone(inputFiles)
+	if outputTemplateFilename != "" {
+		files = append(files, outputTemplateFilename)
+	}
+	return files
+}
+
+// upToDate reports whether the output file exists and is not older than any
+// of the source files. It is false if a source file is missing.
+func upToDate(output string, sources []string) bool {
+	info, err := os.Stat(output)
+	if err != nil {
+		return false
+	}
+	newest, err := lastModified(sources)
+	if err != nil {
+		return false
+	}
+	return !info.ModTime().Before(newest)
 }
