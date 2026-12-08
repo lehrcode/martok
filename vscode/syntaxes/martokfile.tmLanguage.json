@@ -1,0 +1,76 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "Martokfile",
+  "scopeName": "source.martokfile",
+  "fileTypes": ["Martokfile", "martokfile"],
+  "patterns": [
+    { "include": "#comment" },
+    { "include": "#target" }
+  ],
+  "repository": {
+    "comment": {
+      "comment": "Only a '#' at the start of a line (after white space) starts a comment.",
+      "match": "^\\s*(#).*$",
+      "name": "comment.line.number-sign.martokfile",
+      "captures": {
+        "1": { "name": "punctuation.definition.comment.martokfile" }
+      }
+    },
+    "target": {
+      "comment": "The output filename up to the first colon, then the arguments of martok.",
+      "begin": "^\\s*([^\\s#:][^:]*?)\\s*(:)",
+      "beginCaptures": {
+        "1": { "name": "entity.name.function.target.martokfile" },
+        "2": { "name": "punctuation.separator.key-value.martokfile" }
+      },
+      "end": "$",
+      "patterns": [
+        { "include": "#flag" },
+        { "include": "#string-double" },
+        { "include": "#string-single" },
+        { "include": "#envvar" }
+      ]
+    },
+    "flag": {
+      "match": "(?<![^\\s])(--?[A-Za-z][\\w-]*)(=)?",
+      "captures": {
+        "1": { "name": "variable.parameter.flag.martokfile" },
+        "2": { "name": "keyword.operator.assignment.martokfile" }
+      }
+    },
+    "string-double": {
+      "comment": "No escapes: a backslash has no special meaning.",
+      "begin": "\"",
+      "beginCaptures": {
+        "0": { "name": "punctuation.definition.string.begin.martokfile" }
+      },
+      "end": "\"|$",
+      "endCaptures": {
+        "0": { "name": "punctuation.definition.string.end.martokfile" }
+      },
+      "name": "string.quoted.double.martokfile",
+      "patterns": [
+        { "include": "#envvar" }
+      ]
+    },
+    "string-single": {
+      "comment": "Environment variables are expanded in single quotes, too.",
+      "begin": "'",
+      "beginCaptures": {
+        "0": { "name": "punctuation.definition.string.begin.martokfile" }
+      },
+      "end": "'|$",
+      "endCaptures": {
+        "0": { "name": "punctuation.definition.string.end.martokfile" }
+      },
+      "name": "string.quoted.single.martokfile",
+      "patterns": [
+        { "include": "#envvar" }
+      ]
+    },
+    "envvar": {
+      "match": "\\$\\{\\w+\\}|\\$\\w+",
+      "name": "variable.other.environment.martokfile"
+    }
+  }
+}

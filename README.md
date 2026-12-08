@@ -240,6 +240,20 @@ from the Martokfile.
 `martok --clean` removes the output files of all lines of the Martokfile. It
 takes no further arguments and fails without a Martokfile.
 
+#### Syntax highlighting
+
+The folder [`vscode`](vscode) has a TextMate grammar for Martokfiles, packaged
+as a VSCode extension. VSCode installs it as an extension:
+
+```bash
+cd vscode
+npx @vscode/vsce package
+code --install-extension martokfile-0.1.0.vsix
+```
+
+The JetBrains IDEs import the same folder in *Settings → Editor → TextMate
+Bundles*.
+
 ## License
 
 [MIT](LICENSE)

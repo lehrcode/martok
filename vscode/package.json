@@ -1,0 +1,41 @@
+{
+  "name": "martokfile",
+  "displayName": "Martokfile",
+  "description": "Syntax highlighting for Martokfiles of the Markdown converter Martok",
+  "version": "0.1.0",
+  "publisher": "lehrcode",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/lehrcode/martok.git",
+    "directory": "vscode"
+  },
+  "engines": {
+    "vscode": "^1.80.0"
+  },
+  "categories": [
+    "Programming Languages"
+  ],
+  "contributes": {
+    "languages": [
+      {
+        "id": "martokfile",
+        "aliases": [
+          "Martokfile"
+        ],
+        "filenames": [
+          "Martokfile",
+          "martokfile"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "martokfile",
+        "scopeName": "source.martokfile",
+        "path": "./syntaxes/martokfile.tmLanguage.json"
+      }
+    ]
+  }
+}
