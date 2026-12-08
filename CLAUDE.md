@@ -21,9 +21,11 @@ The development machine is Windows.
 
 ## Layout
 
-- `main.go` – flags, the `Document` passed to the templates, Markdown to HTML
+- `main.go` – flags (`parseArgs`), the `Document` passed to the templates,
+  `run` (Martokfile targets) and `build` (one output file), Markdown to HTML
   (`renderHTML`), choice of the output format, author and modification date.
-- `pdf.go` – temporary web server and printing with chromedp (`printToPDF`).
+- `martokfile.go` – finding and parsing the `Martokfile` (`target`).
+- `pdf.go` – temporary web server and printing with chromedp (`pdfPrinter`).
 - `owner_windows.go`, `owner_unix.go` – `fileOwner`, the owner of a file. The
   standard library has no portable way to read it, hence the build-specific
   files and `golang.org/x/sys` on Windows.
@@ -45,6 +47,12 @@ The development machine is Windows.
   chosen by the operating system. All other paths are served from the
   directories of the input files (first directory that has the file wins), so
   that relative URIs of embedded files work.
+- If a Martokfile was found, its directory is the root of the web server
+  instead, the Markdown document is served in the directory of the output file
+  (e.g. `/subdir/`) and an HTML input at its own path.
+- `pdfPrinter` starts the web server and Chrome with the first PDF and reuses
+  them for all targets; each document is printed in a new tab. `build`
+  returns errors instead of calling `log.Fatal`, so that `run` closes Chrome.
 - The page is printed after the lifecycle event `networkIdle` and not at the
   load event, because script modules such as Mermaid fetch further modules and
   render after the page has loaded.
@@ -68,6 +76,16 @@ The development machine is Windows.
   the other one. `printToPDF` therefore passes `<span></span>` for the missing
   one.
 - They are rendered after `renderHTML`, which sets the default document title.
+
+## Martokfile
+
+- Each line `output: args`; the args are relative to the directory of the
+  output file. `applyTarget` resolves their filenames (inputs, `-m`, output)
+  against the current directory; there is no `os.Chdir`.
+- kingpin rejects a repeated non-cumulative flag in one parse. Further command
+  line arguments are therefore applied with a second `parseArgs(args, false)`,
+  which registers no defaults or environment variables, so only given flags
+  are set.
 
 ## chromedp
 

@@ -14,7 +14,8 @@ go install github.com/lehrcode/martok@latest
 martok -o output.html -t "Title" -a "Christian Winkler" -e lang=de input1.md input2.md
 ```
 
-Multiple Markdown files are converted into one document.
+Multiple Markdown files are converted into one document. The arguments of
+recurring calls can be kept in a [Martokfile](#martokfile).
 
 | Flag                    | Description                                                               | Default                                               |
 |-------------------------|---------------------------------------------------------------------------|-------------------------------------------------------|
@@ -60,6 +61,12 @@ that is only reachable from the local machine. It also serves the files of the
 directories of the input files, so that relative URIs of embedded files like
 images work. With input files from several directories a file is taken from the
 first directory that contains it.
+
+If a [Martokfile](#martokfile) is found, its directory is the root of the web
+server instead. The Markdown document is served in the directory of the output
+file and an HTML input file at its own path, so relative URIs like
+`../styles/theme.css` resolve as they do for an HTML output file. Files outside
+the directory of the Martokfile cannot be served.
 
 `--pdf-outline` embeds the headings of the document as the outline (bookmarks)
 of the PDF. `--pdf-margin` sets all four page margins. The paper size is A4
@@ -157,6 +164,60 @@ martok --toc --toc-title "Inhalt" --toc-min-depth 2 --toc-max-depth 3 input1.md 
 
 The table of contents is rendered as `<nav class="toc">` containing the title
 (`<h1 id="toc-title">`) and nested lists (`<ul id="toc-list">`).
+
+### Martokfile
+
+The arguments of recurring calls can be kept in a file `Martokfile` or
+`martokfile`. Martok looks for it in the current directory and then in the
+parent directories, the nearest one is used.
+
+```
+# Documents of the project
+handbook.pdf: --toc -a "Christian Winkler" -s styles/theme.css intro.md usage.md
+subdir/mydoc.pdf: -s "../styles/theme.css" -a "${AUTHOR}" myfile.md
+subdir/mydoc.html: -s ../styles/theme.css myfile.md
+```
+
+Empty lines, lines with white space only and lines starting with `#` (after
+optional white space) are ignored. Every other line has the filename of an
+output file relative to the directory of the Martokfile, a colon and the
+arguments of `martok` up to the end of the line. Arguments are separated by
+white space, text in double or single quotes is one argument. A backslash has
+no special meaning. Environment variables like `${AUTHOR}` or `$AUTHOR` are
+expanded before the line is split into arguments, so put them in quotes if
+their value may contain white space.
+
+The arguments are relative to the directory of the output file: the line
+`subdir/mydoc.pdf` above is built as if `martok -o mydoc.pdf -s
+"../styles/theme.css" -a "${AUTHOR}" myfile.md` was called in `subdir/`.
+
+`martok` without arguments builds all output files of the Martokfile one after
+the other. The web server and the browser for PDF files are started only once.
+
+```bash
+martok
+```
+
+`martok -o` with the output file of a line and without input files uses the
+arguments of that line. The output filename is relative to the current
+directory, so these calls build the same file:
+
+```bash
+cd subdir && martok -o mydoc.pdf
+martok -o subdir/mydoc.pdf
+```
+
+Further arguments are added to those of the line: flags like `--title` or
+`--pdf-margin` replace the value of the line, `-s`, `-j` and `-e` add values.
+Their filenames are relative to the current directory.
+
+```bash
+martok -o subdir/mydoc.pdf --pdf-margin 0.8 -s print.css
+```
+
+With input files on the command line or with an output file that is not in the
+Martokfile, `martok` works as without a Martokfile, except for the root of the
+web server for [PDF](#pdf) files.
 
 ## License
 

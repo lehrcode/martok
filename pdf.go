@@ -7,6 +7,8 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/url"
+	"sync"
 	"time"
 
 	"github.com/chromedp/cdproto/page"
@@ -59,11 +61,12 @@ func filesHandler(dirs []string) http.Handler {
 	return http.FileServer(overlay)
 }
 
-// documentHandler serves the HTML document as the root of the given handler,
-// so that the relative URIs of the document are resolved by it.
-func documentHandler(document []byte, files http.Handler) http.Handler {
+// documentHandler serves the HTML document at the URL path and everything
+// else with the given handler, so that the relative URIs of the document are
+// resolved by it.
+func documentHandler(document []byte, path string, files http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/" {
+		if r.URL.Path != path {
 			files.ServeHTTP(w, r)
 			return
 		}
@@ -72,26 +75,83 @@ func documentHandler(document []byte, files http.Handler) http.Handler {
 	})
 }
 
-// printToPDF lets a headless Chrome print the page at the URL path of the
-// handler. The handler is served by a temporary web server that is reachable
-// from this machine only, on a free port chosen by the operating system.
-func printToPDF(handler http.Handler, path string, opts pdfOptions) ([]byte, error) {
+// pdfPrinter lets a headless Chrome print documents. The documents are served
+// by a temporary web server that is reachable from this machine only, on a
+// free port chosen by the operating system. The web server and the browser are
+// started with the first document and serve all following ones.
+type pdfPrinter struct {
+	host          string
+	server        *http.Server
+	browser       context.Context
+	cancelBrowser context.CancelFunc
+
+	mu      sync.Mutex
+	handler http.Handler
+}
+
+// start starts the web server and the browser.
+func (p *pdfPrinter) start() error {
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
-		return nil, fmt.Errorf("starting the web server: %w", err)
+		return fmt.Errorf("starting the web server: %w", err)
 	}
-	host := listener.Addr().String()
-	server := &http.Server{Handler: handler}
-	log.Printf("Starting web server on http://%s", host)
-	go func() { _ = server.Serve(listener) }()
-	defer server.Close()
+	p.host = listener.Addr().String()
+	p.server = &http.Server{Handler: http.HandlerFunc(p.serveHTTP)}
+	log.Printf("Starting web server on http://%s", p.host)
+	go func() { _ = p.server.Serve(listener) }()
 
-	ctx, cancel := chromedp.NewContext(context.Background())
-	defer cancel()
+	p.browser, p.cancelBrowser = chromedp.NewContext(context.Background())
 	// The browser lives as long as the context of the first call, so it is
-	// started before the timeout is applied.
+	// started before any timeout is applied.
+	if err := chromedp.Do(p.browser); err != nil {
+		p.Close()
+		return fmt.Errorf("starting Chrome: %w", err)
+	}
+	return nil
+}
+
+// serveHTTP serves the request with the handler of the current document.
+func (p *pdfPrinter) serveHTTP(w http.ResponseWriter, r *http.Request) {
+	p.mu.Lock()
+	handler := p.handler
+	p.mu.Unlock()
+	if handler == nil {
+		http.NotFound(w, r)
+		return
+	}
+	handler.ServeHTTP(w, r)
+}
+
+// Close stops the browser and the web server. It does nothing if they were
+// never started.
+func (p *pdfPrinter) Close() {
+	if p.cancelBrowser != nil {
+		p.cancelBrowser()
+		p.cancelBrowser = nil
+	}
+	if p.server != nil {
+		_ = p.server.Close()
+		p.server = nil
+	}
+}
+
+// print prints the page at the URL path of the handler. The path is not
+// escaped.
+func (p *pdfPrinter) print(handler http.Handler, path string, opts pdfOptions) ([]byte, error) {
+	if p.server == nil {
+		if err := p.start(); err != nil {
+			return nil, err
+		}
+	}
+	p.mu.Lock()
+	p.handler = handler
+	p.mu.Unlock()
+
+	// Every document is printed in a new tab of the browser.
+	ctx, cancel := chromedp.NewContext(p.browser)
+	defer cancel()
 	if err := chromedp.Do(ctx); err != nil {
-		return nil, fmt.Errorf("starting Chrome: %w", err)
+		return nil, fmt.Errorf("opening a tab: %w", err)
 	}
 	ctx, cancelTimeout := context.WithTimeout(ctx, pdfTimeout)
 	defer cancelTimeout()
@@ -100,7 +160,8 @@ func printToPDF(handler http.Handler, path string, opts pdfOptions) ([]byte, err
 	// at the load event, because scripts like Mermaid fetch further modules
 	// and render the diagrams after the page has loaded.
 	lifecycle := chromedp.Events(ctx, page.LifecycleEvent)
-	navigation, err := chromedp.Call(ctx, page.Navigate, page.NavigateParams{URL: "http://" + host + path})
+	pageURL := "http://" + p.host + (&url.URL{Path: path}).EscapedPath()
+	navigation, err := chromedp.Call(ctx, page.Navigate, page.NavigateParams{URL: pageURL})
 	if err != nil {
 		return nil, fmt.Errorf("loading the document: %w", err)
 	}

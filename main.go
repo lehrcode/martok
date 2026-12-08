@@ -5,10 +5,10 @@ import (
 	"cmp"
 	_ "embed"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"html/template"
 	"log"
-	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -84,34 +84,181 @@ var (
 )
 
 func main() {
-	kingpin.Flag("variable", "extra template variable").Short('e').StringMapVar(&document.Variables)
-	kingpin.Flag("stylesheet", "stylesheet URI").Short('s').StringsVar(&document.Stylesheets)
-	kingpin.Flag("script-module", "JavaScript module URI").Short('j').StringsVar(&document.ScriptModules)
-	kingpin.Flag("output", "output filename").Short('o').StringVar(&outputFilename)
-	kingpin.Flag("format", "output format (default: pdf if the output filename ends with .pdf, otherwise html)").Short('f').EnumVar(&outputFormat, formatHTML, formatPDF)
-	kingpin.Flag("pdf-margin", "page margins of the PDF in inches").Default("0.4").Float64Var(&document.PDFMargin)
-	kingpin.Flag("ai-generated", "mark the document as AI generated").BoolVar(&document.AIGenerated)
-	kingpin.Flag("title", "document title (default: first heading)").Short('t').StringVar(&document.Title)
-	kingpin.Flag("author", "document author (default: owner of the input files)").Short('a').StringVar(&document.Author)
-	kingpin.Flag("template", "HTML template filename").Short('m').StringVar(&outputTemplateFilename)
-	kingpin.Flag("toc", "generate table-of-contents (and the outline of a PDF)").BoolVar(&generateTOC)
-	kingpin.Flag("toc-title", "table-of-contents title").Default("Contents").StringVar(&titleOfTOC)
-	kingpin.Flag("toc-min-depth", "minimum headline depth included in table-of-contents").IntVar(&minDepthOfTOC)
-	kingpin.Flag("toc-max-depth", "maximum headline depth included in table-of-contents").IntVar(&maxDepthOfTOC)
-	kingpin.Flag("pdf-outline", "generate PDF with outline").BoolVar(&pdfOutline)
-	kingpin.Flag("mermaid-module-url", "URL of the MermaidJS module (default: "+diagram.DefaultMermaidModuleURL+")").Envar("MARTOK_MERMAID_MODULE_URL").StringVar(&mermaidModuleURL)
-	kingpin.Flag("plantuml-url-prefix", "URL prefix of the PlantUML server (default: "+plantuml.DefaultURLPrefix+")").Envar("MARTOK_PLANTUML_URL_PREFIX").StringVar(&plantUMLURLPrefix)
-	kingpin.Arg("input", "Markdown filenames or a single HTML filename to convert to PDF").Required().ExistingFilesVar(&inputFiles)
-	kingpin.Parse()
+	if err := run(os.Args[1:]); err != nil {
+		log.Fatal(err)
+	}
+}
+
+// resetFlags sets all variables of the flags to their zero values.
+func resetFlags() {
+	inputFiles, outputFilename, outputFormat, pdfOutline = nil, "", "", false
+	document = Document{Variables: make(map[string]string)}
+	mermaidModuleURL, plantUMLURLPrefix = "", ""
+	outputTemplateFilename, outputTemplate = "", nil
+	generateTOC, titleOfTOC, minDepthOfTOC, maxDepthOfTOC = false, "", 0, 0
+}
+
+// parseArgs parses command line arguments into the variables of the flags.
+// With defaults, the variables are reset first and flags that are not given
+// get their default values and environment variables. Without defaults, only
+// the given flags are set: repeatable flags are appended to and the others are
+// overwritten. That adds further arguments to the arguments of a Martokfile
+// target, because kingpin does not allow to repeat a flag in one call.
+func parseArgs(args []string, defaults bool) error {
+	if defaults {
+		resetFlags()
+	}
+	withDefault := func(flag *kingpin.FlagClause, value string) *kingpin.FlagClause {
+		if defaults {
+			flag.Default(value)
+		}
+		return flag
+	}
+	withEnvar := func(flag *kingpin.FlagClause, name string) *kingpin.FlagClause {
+		if defaults {
+			flag.Envar(name)
+		}
+		return flag
+	}
+
+	app := kingpin.New("martok", "Markdown to HTML and PDF converter")
+	app.Flag("variable", "extra template variable").Short('e').StringMapVar(&document.Variables)
+	app.Flag("stylesheet", "stylesheet URI").Short('s').StringsVar(&document.Stylesheets)
+	app.Flag("script-module", "JavaScript module URI").Short('j').StringsVar(&document.ScriptModules)
+	app.Flag("output", "output filename").Short('o').StringVar(&outputFilename)
+	app.Flag("format", "output format (default: pdf if the output filename ends with .pdf, otherwise html)").Short('f').EnumVar(&outputFormat, formatHTML, formatPDF)
+	withDefault(app.Flag("pdf-margin", "page margins of the PDF in inches"), "0.4").Float64Var(&document.PDFMargin)
+	app.Flag("ai-generated", "mark the document as AI generated").BoolVar(&document.AIGenerated)
+	app.Flag("title", "document title (default: first heading)").Short('t').StringVar(&document.Title)
+	app.Flag("author", "document author (default: owner of the input files)").Short('a').StringVar(&document.Author)
+	app.Flag("template", "HTML template filename").Short('m').StringVar(&outputTemplateFilename)
+	app.Flag("toc", "generate table-of-contents (and the outline of a PDF)").BoolVar(&generateTOC)
+	withDefault(app.Flag("toc-title", "table-of-contents title"), "Contents").StringVar(&titleOfTOC)
+	app.Flag("toc-min-depth", "minimum headline depth included in table-of-contents").IntVar(&minDepthOfTOC)
+	app.Flag("toc-max-depth", "maximum headline depth included in table-of-contents").IntVar(&maxDepthOfTOC)
+	app.Flag("pdf-outline", "generate PDF with outline").BoolVar(&pdfOutline)
+	withEnvar(app.Flag("mermaid-module-url", "URL of the MermaidJS module (default: "+diagram.DefaultMermaidModuleURL+")"), "MARTOK_MERMAID_MODULE_URL").StringVar(&mermaidModuleURL)
+	withEnvar(app.Flag("plantuml-url-prefix", "URL prefix of the PlantUML server (default: "+plantuml.DefaultURLPrefix+")"), "MARTOK_PLANTUML_URL_PREFIX").StringVar(&plantUMLURLPrefix)
+	app.Arg("input", "Markdown filenames or a single HTML filename to convert to PDF (default: the arguments of the target -o in the Martokfile, all targets without arguments)").StringsVar(&inputFiles)
+	if _, err := app.Parse(args); err != nil {
+		return fmt.Errorf("%w, try --help", err)
+	}
+	return nil
+}
+
+// run builds the output file of the command line arguments. If a Martokfile
+// is found in the current directory or a parent directory, it builds all of
+// its targets without arguments and takes the arguments of the target that
+// matches the output filename if no input files are given.
+func run(args []string) error {
+	cwd, err := os.Getwd()
+	if err != nil {
+		return err
+	}
+	martokfile, err := findMartokfile(cwd)
+	if err != nil {
+		return err
+	}
+	var (
+		root    string
+		targets []target
+	)
+	if martokfile != "" {
+		log.Printf("Martokfile: %s", martokfile)
+		if targets, err = readMartokfile(martokfile); err != nil {
+			return err
+		}
+		root = filepath.Dir(martokfile)
+	}
+
+	// The web server and the browser are shared by all PDF files.
+	var printer pdfPrinter
+	defer printer.Close()
+
+	if martokfile != "" && len(args) == 0 {
+		if len(targets) == 0 {
+			return fmt.Errorf("%s has no targets", martokfile)
+		}
+		for _, t := range targets {
+			if err := applyTarget(t, root, cwd); err != nil {
+				return err
+			}
+			if err := build(&printer, root); err != nil {
+				return fmt.Errorf("%s: %w", t.Output, err)
+			}
+		}
+		return nil
+	}
+
+	if err := parseArgs(args, true); err != nil {
+		return err
+	}
+	if martokfile != "" && len(inputFiles) == 0 && outputFilename != "" {
+		if t, ok := findTarget(targets, root, outputFilename); ok {
+			if err := applyTarget(t, root, cwd); err != nil {
+				return err
+			}
+			output := outputFilename
+			if err := parseArgs(args, false); err != nil {
+				return err
+			}
+			outputFilename = output
+		}
+	}
+	return build(&printer, root)
+}
+
+// applyTarget parses the arguments of a Martokfile target in the directory
+// root. The filenames in the arguments are relative to the directory of the
+// output file. They are resolved relative to the current directory cwd.
+func applyTarget(t target, root, cwd string) error {
+	log.Printf("Target: %s", t.Output)
+	if err := parseArgs(t.Args, true); err != nil {
+		return fmt.Errorf("%s: %w", t.Output, err)
+	}
+	output := filepath.Join(root, t.Output)
+	dir := filepath.Dir(output)
+	if rel, err := filepath.Rel(cwd, dir); err == nil {
+		dir = rel
+	}
+	resolve := func(filename string) string {
+		if filename == "" || filepath.IsAbs(filename) {
+			return filename
+		}
+		return filepath.Join(dir, filename)
+	}
+	for i := range inputFiles {
+		inputFiles[i] = resolve(inputFiles[i])
+	}
+	outputTemplateFilename = resolve(outputTemplateFilename)
+	outputFilename = resolve(filepath.Base(output))
+	return nil
+}
+
+// build converts the input files into the output file. A PDF is printed with
+// the printer. If root is not empty, it is the directory of the Martokfile and
+// the root of the web server for printing, else the web server serves the
+// directories of the input files.
+func build(printer *pdfPrinter, root string) error {
+	if len(inputFiles) == 0 {
+		return errors.New("required argument 'input' not provided, try --help")
+	}
+	for _, inputFilename := range inputFiles {
+		if info, err := os.Stat(inputFilename); err != nil {
+			return err
+		} else if info.IsDir() {
+			return fmt.Errorf("input %s is a directory", inputFilename)
+		}
+	}
 
 	// A single HTML file is not converted from Markdown but printed as it is.
 	htmlInput := len(inputFiles) == 1 && isHTMLFilename(inputFiles[0])
 	format, err := resolveFormat(outputFormat, outputFilename, htmlInput)
 	if err != nil {
-		log.Fatal(err)
+		return err
 	}
 	if document.PDFMargin < 0 {
-		log.Fatalf("invalid margin %v: must not be negative", document.PDFMargin)
+		return fmt.Errorf("invalid margin %v: must not be negative", document.PDFMargin)
 	}
 	if outputFilename == "" {
 		outputFilename = strings.TrimSuffix(filepath.Base(inputFiles[0]), filepath.Ext(inputFiles[0])) + "." + format
@@ -121,16 +268,14 @@ func main() {
 		document.Author = fileOwners(inputFiles)
 	}
 	if document.LastModified, err = lastModified(inputFiles); err != nil {
-		log.Fatal(err)
+		return err
 	}
 
 	if outputTemplateFilename != "" {
 		log.Printf("Output template filename: %s\n", outputTemplateFilename)
-		if t, err := template.New(filepath.Base(outputTemplateFilename)).Funcs(tplFuncs).
+		if outputTemplate, err = template.New(filepath.Base(outputTemplateFilename)).Funcs(tplFuncs).
 			ParseFiles(outputTemplateFilename); err != nil {
-			log.Fatal(err)
-		} else {
-			outputTemplate = t
+			return err
 		}
 	} else {
 		outputTemplate = template.Must(template.New("template.gohtml").Funcs(tplFuncs).Parse(outputTemplateSource))
@@ -139,44 +284,97 @@ func main() {
 	var (
 		output  []byte
 		options = pdfOptions{Margin: document.PDFMargin, Outline: pdfOutline}
+		files   = filesHandler(inputDirs())
 	)
+	if root != "" {
+		files = filesHandler([]string{root})
+	}
 	switch {
 	case format == formatHTML:
-		output = renderHTML()
+		if output, err = renderHTML(); err != nil {
+			return err
+		}
 	case htmlInput:
-		options.Header = renderPageTemplate("page-header")
-		options.Footer = renderPageTemplate("page-footer")
-		output, err = printToPDF(filesHandler(inputDirs()), "/"+url.PathEscape(filepath.Base(inputFiles[0])), options)
+		if err := renderPageTemplates(&options); err != nil {
+			return err
+		}
+		path := "/" + filepath.Base(inputFiles[0])
+		if root != "" {
+			if path, err = servedPath(root, inputFiles[0]); err != nil {
+				return err
+			}
+		}
+		if output, err = printer.print(files, path, options); err != nil {
+			return err
+		}
 	default:
 		// The header and the footer are rendered after the document, because
 		// rendering the document sets the default document title.
-		renderedHTML := renderHTML()
-		options.Header = renderPageTemplate("page-header")
-		options.Footer = renderPageTemplate("page-footer")
-		output, err = printToPDF(documentHandler(renderedHTML, filesHandler(inputDirs())), "/", options)
-	}
-	if err != nil {
-		log.Fatal(err)
+		renderedHTML, err := renderHTML()
+		if err != nil {
+			return err
+		}
+		if err := renderPageTemplates(&options); err != nil {
+			return err
+		}
+		// The document is served in the directory of the output file, so
+		// that its relative URIs resolve like those of an HTML output file.
+		path := "/"
+		if root != "" {
+			if path, err = servedPath(root, filepath.Dir(outputFilename)); err != nil {
+				return err
+			}
+			path = strings.TrimSuffix(path, "/") + "/"
+		}
+		if output, err = printer.print(documentHandler(renderedHTML, path, files), path, options); err != nil {
+			return err
+		}
 	}
 
-	if err := os.WriteFile(outputFilename, output, 0644); err != nil {
-		log.Fatal(err)
+	log.Printf("Writing %s", outputFilename)
+	return os.WriteFile(outputFilename, output, 0644)
+}
+
+// servedPath returns the URL path of a file or directory on the web server
+// whose root is the directory root.
+func servedPath(root, filename string) (string, error) {
+	abs, err := filepath.Abs(filename)
+	if err != nil {
+		return "", err
 	}
+	rel, err := filepath.Rel(root, abs)
+	if err != nil || !filepath.IsLocal(rel) {
+		return "", fmt.Errorf("%s is outside of %s, the directory of the Martokfile", filename, root)
+	}
+	if rel == "." {
+		return "/", nil
+	}
+	return "/" + filepath.ToSlash(rel), nil
+}
+
+// renderPageTemplates renders the header and the footer of the pages of a PDF
+// into the options.
+func renderPageTemplates(options *pdfOptions) (err error) {
+	if options.Header, err = renderPageTemplate("page-header"); err != nil {
+		return err
+	}
+	options.Footer, err = renderPageTemplate("page-footer")
+	return err
 }
 
 // renderPageTemplate returns the header or footer template for the pages of a
 // PDF. It is the template "page-header" or "page-footer" of the output
 // template. If the output template does not define it, there is no header or
 // footer and the result is an empty string.
-func renderPageTemplate(name string) string {
+func renderPageTemplate(name string) (string, error) {
 	if outputTemplate.Lookup(name) == nil {
-		return ""
+		return "", nil
 	}
 	var rendered strings.Builder
 	if err := outputTemplate.ExecuteTemplate(&rendered, name, document); err != nil {
-		log.Fatal(err)
+		return "", err
 	}
-	return rendered.String()
+	return rendered.String(), nil
 }
 
 // fileOwners returns the names of the owners of the files without duplicates,
@@ -249,7 +447,7 @@ func inputDirs() []string {
 }
 
 // renderHTML converts the Markdown input files into one HTML document.
-func renderHTML() []byte {
+func renderHTML() ([]byte, error) {
 	var parserExtensions = []parser.Extension{
 		extension.NewGFMParser(),
 		slugger.NewParser(),
@@ -299,7 +497,7 @@ func renderHTML() []byte {
 	for _, inputFilename := range inputFiles {
 		inputBytes, err := os.ReadFile(inputFilename)
 		if err != nil {
-			log.Fatal(err)
+			return nil, err
 		}
 		sources = append(sources, inputBytes)
 		documents = append(documents, mdParser.Parse(inputBytes, mdParserContext))
@@ -308,7 +506,7 @@ func renderHTML() []byte {
 	var convertedHtml strings.Builder
 	for i, doc := range documents {
 		if err := mdHtmlRenderer.Render(&convertedHtml, sources[i], doc); err != nil {
-			log.Fatal(err)
+			return nil, err
 		}
 	}
 
@@ -319,9 +517,9 @@ func renderHTML() []byte {
 	var finalHtml bytes.Buffer
 	document.Body = template.HTML(convertedHtml.String())
 	if err := outputTemplate.Execute(&finalHtml, document); err != nil {
-		log.Fatal(err)
+		return nil, err
 	}
-	return finalHtml.Bytes()
+	return finalHtml.Bytes(), nil
 }
 
 // firstHeadingText returns the plain text of the first heading of the given
