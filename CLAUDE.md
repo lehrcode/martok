@@ -96,7 +96,7 @@ The development machine is Windows.
 
 ## chromedp
 
-The project uses chromedp v0.23, whose API differs a lot from older versions
+The project uses chromedp v0.24, whose API differs a lot from older versions
 and from most examples on the web: actions are generic (`Action[T]`),
 `chromedp.Run` returns a value, `chromedp.Do` runs actions without one, and
 events are read with `chromedp.Events`. Read the package documentation in the
