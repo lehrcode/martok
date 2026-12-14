@@ -7,6 +7,9 @@
 {{- with .Author }}
     <meta name="author" content="{{ . }}">
 {{- end }}
+{{- if .AIGenerated }}
+    <meta name="ai-generated" content="partially">
+{{- end }}
 {{- with .Title }}
     <title>{{ . }}</title>
 {{- end }}
