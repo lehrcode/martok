@@ -29,7 +29,15 @@ type pdfOptions struct {
 	// Footer is the HTML template that Chrome prints in the bottom margin of
 	// the pages. Without it there is no footer.
 	Footer string
+	// OnLoad is called with the meta tags of the loaded document before it is
+	// printed and may change the options. It is optional.
+	OnLoad func(meta map[string]string, opts *pdfOptions) error
 }
+
+// metaTagsScript returns the contents of the meta tags by their names in lower
+// case. If a name is repeated, the first meta tag wins.
+const metaTagsScript = `Object.fromEntries([...document.querySelectorAll("meta[name]")].reverse()
+	.map(meta => [meta.name.trim().toLowerCase(), meta.content.trim()]))`
 
 // emptyPageTemplate is a header or footer template that prints nothing.
 const emptyPageTemplate = "<span></span>"
@@ -174,6 +182,16 @@ func (p *pdfPrinter) print(handler http.Handler, path string, opts pdfOptions) (
 		}
 		if event.LoaderID == navigation.LoaderID && event.Name == "networkIdle" {
 			break
+		}
+	}
+
+	if opts.OnLoad != nil {
+		meta, err := chromedp.Run(ctx, chromedp.Evaluate[map[string]string](metaTagsScript))
+		if err != nil {
+			return nil, fmt.Errorf("reading the meta tags: %w", err)
+		}
+		if err := opts.OnLoad(meta, &opts); err != nil {
+			return nil, err
 		}
 	}
 

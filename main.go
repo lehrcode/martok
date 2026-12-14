@@ -54,6 +54,8 @@ var (
 	pdfOutline     bool
 	clean          bool
 	document       = Document{Variables: make(map[string]string)}
+	// aiGeneratedSet tells that --ai-generated or --no-ai-generated is given.
+	aiGeneratedSet bool
 
 	// mermaidModuleURL and plantUMLURLPrefix are empty for the defaults of the
 	// diagram renderers.
@@ -93,7 +95,7 @@ func main() {
 // resetFlags sets all variables of the flags to their zero values.
 func resetFlags() {
 	inputFiles, outputFilename, outputFormat, pdfOutline, clean = nil, "", "", false, false
-	document = Document{Variables: make(map[string]string)}
+	document, aiGeneratedSet = Document{Variables: make(map[string]string)}, false
 	mermaidModuleURL, plantUMLURLPrefix = "", ""
 	outputTemplateFilename, outputTemplate = "", nil
 	generateTOC, titleOfTOC, minDepthOfTOC, maxDepthOfTOC = false, "", 0, 0
@@ -122,6 +124,10 @@ func parseArgs(args []string, defaults bool) error {
 		return flag
 	}
 
+	// IsSetByUser resets its variable, so the result is added to that of the
+	// previous call.
+	var aiGeneratedGiven bool
+
 	app := kingpin.New("martok", "Markdown to HTML and PDF converter")
 	app.Flag("variable", "extra template variable").Short('e').StringMapVar(&document.Variables)
 	app.Flag("stylesheet", "stylesheet URI").Short('s').StringsVar(&document.Stylesheets)
@@ -129,9 +135,9 @@ func parseArgs(args []string, defaults bool) error {
 	app.Flag("output", "output filename").Short('o').StringVar(&outputFilename)
 	app.Flag("format", "output format (default: pdf if the output filename ends with .pdf, otherwise html)").Short('f').EnumVar(&outputFormat, formatHTML, formatPDF)
 	withDefault(app.Flag("pdf-margin", "page margins of the PDF in inches"), "0.4").Float64Var(&document.PDFMargin)
-	app.Flag("ai-generated", "mark the document as AI generated").BoolVar(&document.AIGenerated)
+	app.Flag("ai-generated", "mark the document as AI generated (default: meta tag of an HTML input file)").IsSetByUser(&aiGeneratedGiven).BoolVar(&document.AIGenerated)
 	app.Flag("title", "document title (default: first heading)").Short('t').StringVar(&document.Title)
-	app.Flag("author", "document author (default: owner of the input files)").Short('a').StringVar(&document.Author)
+	app.Flag("author", "document author (default: meta tag of an HTML input file, owner of the input files)").Short('a').StringVar(&document.Author)
 	app.Flag("template", "HTML template filename").Short('m').StringVar(&outputTemplateFilename)
 	app.Flag("toc", "generate table-of-contents (and the outline of a PDF)").BoolVar(&generateTOC)
 	withDefault(app.Flag("toc-title", "table-of-contents title"), "Contents").StringVar(&titleOfTOC)
@@ -145,6 +151,7 @@ func parseArgs(args []string, defaults bool) error {
 	if _, err := app.Parse(args); err != nil {
 		return fmt.Errorf("%w, try --help", err)
 	}
+	aiGeneratedSet = aiGeneratedSet || aiGeneratedGiven
 	return nil
 }
 
@@ -283,8 +290,10 @@ func build(printer *pdfPrinter, root string) error {
 		outputFilename = strings.TrimSuffix(filepath.Base(inputFiles[0]), filepath.Ext(inputFiles[0])) + "." + format
 	}
 
-	if document.Author == "" {
-		document.Author = fileOwners(inputFiles)
+	// The author of an HTML file may be in its meta tags, which are known when
+	// the browser has loaded it.
+	if !htmlInput {
+		document.Author = cmp.Or(document.Author, fileOwners(inputFiles))
 	}
 	if document.LastModified, err = lastModified(inputFiles); err != nil {
 		return err
@@ -314,8 +323,10 @@ func build(printer *pdfPrinter, root string) error {
 			return err
 		}
 	case htmlInput:
-		if err := renderPageTemplates(&options); err != nil {
-			return err
+		options.OnLoad = func(meta map[string]string, options *pdfOptions) error {
+			applyMetaTags(meta)
+			document.Author = cmp.Or(document.Author, fileOwners(inputFiles))
+			return renderPageTemplates(options)
 		}
 		path := "/" + filepath.Base(inputFiles[0])
 		if root != "" {
@@ -352,6 +363,18 @@ func build(printer *pdfPrinter, root string) error {
 
 	log.Printf("Writing %s", outputFilename)
 	return os.WriteFile(outputFilename, output, 0644)
+}
+
+// applyMetaTags sets the author and the AI generated mark of the document from
+// the meta tags of an HTML input file, unless they are given as flags.
+func applyMetaTags(meta map[string]string) {
+	document.Author = cmp.Or(document.Author, meta["author"])
+	if !aiGeneratedSet {
+		switch strings.ToLower(meta["ai-generated"]) {
+		case "true", "all", "partially":
+			document.AIGenerated = true
+		}
+	}
 }
 
 // servedPath returns the URL path of a file or directory on the web server

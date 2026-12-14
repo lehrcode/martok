@@ -505,6 +505,95 @@ func TestRunCleanWithoutMartokfile(t *testing.T) {
 	}
 }
 
+func TestApplyMetaTags(t *testing.T) {
+	t.Cleanup(resetFlags)
+	tests := []struct {
+		name string
+		meta map[string]string
+		args []string
+		// overlay are further arguments added to those of a target.
+		overlay         []string
+		wantAuthor      string
+		wantAIGenerated bool
+	}{
+		{name: "no meta tags"},
+		{name: "author", meta: map[string]string{"author": "Erika"}, wantAuthor: "Erika"},
+		{name: "author flag wins", meta: map[string]string{"author": "Erika"}, args: []string{"-a", "Max"}, wantAuthor: "Max"},
+		{name: "true", meta: map[string]string{"ai-generated": "true"}, wantAIGenerated: true},
+		{name: "all", meta: map[string]string{"ai-generated": "all"}, wantAIGenerated: true},
+		{name: "partially", meta: map[string]string{"ai-generated": "Partially"}, wantAIGenerated: true},
+		{name: "false", meta: map[string]string{"ai-generated": "false"}},
+		{name: "flag wins", meta: map[string]string{"ai-generated": "false"}, args: []string{"--ai-generated"}, wantAIGenerated: true},
+		{name: "negated flag wins", meta: map[string]string{"ai-generated": "true"}, args: []string{"--no-ai-generated"}},
+		{
+			name:    "negated flag of a target wins",
+			meta:    map[string]string{"ai-generated": "true"},
+			args:    []string{"--no-ai-generated"},
+			overlay: []string{"-t", "Title"},
+		},
+		{
+			name:    "negated flag added to a target wins",
+			meta:    map[string]string{"ai-generated": "true"},
+			args:    []string{"--ai-generated"},
+			overlay: []string{"--no-ai-generated"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if err := parseArgs(tt.args, true); err != nil {
+				t.Fatal(err)
+			}
+			if err := parseArgs(tt.overlay, false); err != nil {
+				t.Fatal(err)
+			}
+			applyMetaTags(tt.meta)
+			if document.Author != tt.wantAuthor {
+				t.Errorf("author = %q, want %q", document.Author, tt.wantAuthor)
+			}
+			if document.AIGenerated != tt.wantAIGenerated {
+				t.Errorf("AI generated = %v, want %v", document.AIGenerated, tt.wantAIGenerated)
+			}
+		})
+	}
+}
+
+// TestRunMetaTags prints with a real browser and is skipped without one.
+func TestRunMetaTags(t *testing.T) {
+	t.Cleanup(resetFlags)
+	t.Chdir(t.TempDir())
+	writeTestFile(t, "page.html", `<!DOCTYPE html><html><head><meta charset="UTF-8">`+
+		`<!-- <meta name="author" content="Comment"> -->`+
+		`<meta name="Author" content=" Erika &amp; Max Müller "><meta name="author" content="Second">`+
+		`<meta name="ai-generated" content="partially"></head><body><p>text</p></body></html>`)
+	writeTestFile(t, "plain.html", "<p>text</p>")
+
+	tests := []struct {
+		input           string
+		wantAuthor      string
+		wantAIGenerated bool
+	}{
+		{input: "page.html", wantAuthor: "Erika & Max Müller", wantAIGenerated: true},
+		{input: "plain.html", wantAuthor: fileOwners([]string{"plain.html"})},
+	}
+	for _, tt := range tests {
+		t.Run(tt.input, func(t *testing.T) {
+			err := run([]string{tt.input})
+			if errors.Is(err, exec.ErrNotFound) {
+				t.Skipf("no browser found: %v", err)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if document.Author != tt.wantAuthor {
+				t.Errorf("author = %q, want %q", document.Author, tt.wantAuthor)
+			}
+			if document.AIGenerated != tt.wantAIGenerated {
+				t.Errorf("AI generated = %v, want %v", document.AIGenerated, tt.wantAIGenerated)
+			}
+		})
+	}
+}
+
 // TestRunDependencies prints with a real browser and is skipped without one.
 func TestRunDependencies(t *testing.T) {
 	t.Cleanup(resetFlags)

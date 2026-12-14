@@ -56,6 +56,9 @@ The development machine is Windows.
 - The page is printed after the lifecycle event `networkIdle` and not at the
   load event, because script modules such as Mermaid fetch further modules and
   render after the page has loaded.
+- For an HTML input, `pdfOptions.OnLoad` gets the meta tags read by Chrome from
+  the loaded page. `applyMetaTags` takes the author and `ai-generated` from them
+  if the flags are not given, then the header and footer are rendered.
 - The paper size is `chromedp.PaperA4`. `PDFPreferCSSPageSize` lets a
   stylesheet override it with `@page`.
 
@@ -75,7 +78,8 @@ The development machine is Windows.
 - If only one of the two templates is set, Chrome prints its own default for
   the other one. `printToPDF` therefore passes `<span></span>` for the missing
   one.
-- They are rendered after `renderHTML`, which sets the default document title.
+- They are rendered after `renderHTML`, which sets the default document title,
+  or for an HTML input in `pdfOptions.OnLoad`.
 
 ## Martokfile
 

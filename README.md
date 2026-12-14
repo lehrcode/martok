@@ -17,20 +17,20 @@ martok -o output.html -t "Title" -a "Christian Winkler" -e lang=de input1.md inp
 Multiple Markdown files are converted into one document. The arguments of
 recurring calls can be kept in a [Martokfile](#martokfile).
 
-| Flag                    | Description                                                               | Default                                               |
-|-------------------------|---------------------------------------------------------------------------|-------------------------------------------------------|
-| `-o`, `--output`        | filename of the document                                                  | name of the first input file with `.html` or `.pdf`   |
-| `-f`, `--format`        | output format, `html` or `pdf`                                            | `pdf` for an output filename with `.pdf`, else `html` |
-| `--pdf-margin`          | page margins of the PDF in inches                                         | `0.4`                                                 |
-| `--pdf-outline`         | generate PDF with outline                                                 | off                                                   |
-| `-t`, `--title`         | title of the document                                                     | first heading of the Markdown files                   |
-| `-a`, `--author`        | author of the document                                                    | full names or usernames of the input files' owners    |
-| `--ai-generated`        | mark the document as AI generated                                         | off                                                   |
-| `-s`, `--stylesheet`    | URI of a stylesheet used instead of the embedded styles (repeatable)      | embedded styles                                       |
-| `-j`, `--script-module` | URI of a JavaScript module loaded at the end of the document (repeatable) | none                                                  |
-| `-e`, `--variable`      | extra template variable as `name=value` (repeatable)                      | none                                                  |
-| `-m`, `--template`      | filename of a Go HTML template used instead of the embedded template      | embedded template                                     |
-| `--clean`               | remove all output files of the [Martokfile](#martokfile)                  | off                                                   |
+| Flag                    | Description                                                               | Default                                                                                 |
+|-------------------------|---------------------------------------------------------------------------|-----------------------------------------------------------------------------------------|
+| `-o`, `--output`        | filename of the document                                                  | name of the first input file with `.html` or `.pdf`                                     |
+| `-f`, `--format`        | output format, `html` or `pdf`                                            | `pdf` for an output filename with `.pdf`, else `html`                                   |
+| `--pdf-margin`          | page margins of the PDF in inches                                         | `0.4`                                                                                   |
+| `--pdf-outline`         | generate PDF with outline                                                 | off                                                                                     |
+| `-t`, `--title`         | title of the document                                                     | first heading of the Markdown files                                                     |
+| `-a`, `--author`        | author of the document                                                    | meta tag of an HTML input file, else full names or usernames of the input files' owners |
+| `--ai-generated`        | mark the document as AI generated                                         | meta tag of an HTML input file, else off                                                |
+| `-s`, `--stylesheet`    | URI of a stylesheet used instead of the embedded styles (repeatable)      | embedded styles                                                                         |
+| `-j`, `--script-module` | URI of a JavaScript module loaded at the end of the document (repeatable) | none                                                                                    |
+| `-e`, `--variable`      | extra template variable as `name=value` (repeatable)                      | none                                                                                    |
+| `-m`, `--template`      | filename of a Go HTML template used instead of the embedded template      | embedded template                                                                       |
+| `--clean`               | remove all output files of the [Martokfile](#martokfile)                  | off                                                                                     |
 
 The embedded template uses the variables `lang` (language of the document,
 `en` if not set) and `icon` (URI of the favicon).
@@ -55,6 +55,17 @@ A single HTML file given instead of Markdown files is printed to PDF as it is:
 
 ```bash
 martok page.html
+```
+
+The author and the "AI generated" mark in the footer are taken from the meta
+tags of the HTML file if `--author` and `--ai-generated` are not given. The
+document is marked as AI generated if the content of `ai-generated` is `true`,
+`all` or `partially`; `--no-ai-generated` ignores the meta tag. Without a meta
+tag `author`, the author is the owner of the file.
+
+```html
+<meta name="author" content="Christian Winkler">
+<meta name="ai-generated" content="partially">
 ```
 
 While printing, the document is served by a temporary web server on a free port
